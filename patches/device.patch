@@ -10,7 +10,7 @@ index 63e5907..43b0f99 100644
 -# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
 -"data_gib" = 210
 +# The Data store shares the existing linux partition with the verified root and the 1 GiB log reserve.
-+"data_gib" = 90
++"data_gib" = 120
  # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
  "boot_shims" = true
  # The audio server plug-in as a macOS driver bundle in /Library/Audio/Plug-Ins/HAL (Library/ files of the addon).
@@ -23,8 +23,8 @@ index 63e5907..43b0f99 100644
 +
 +["os_overrides"."macos-27.3-26C5035r"."userdata"]
 +"target_partition" = "linux"
-+# Byte capacity reported by the target's fastboot partition-size:linux.
-+"capacity_bytes" = 124748038144
++# Planned 150 GiB linux partition. Verify before flashing.
++"capacity_bytes" = 161061273600
 diff --git a/package/SourceStorage.cpp b/package/SourceStorage.cpp
 index f156781..31228e6 100644
 --- a/package/SourceStorage.cpp
