@@ -47,7 +47,18 @@ workflows:
           set -euo pipefail
           unset UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
           brew install python@3.14 dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc \
-            spirv-tools bison pkgconf rustup unifdef openssl@3 zstd age blacktop/tap/ipsw
+            spirv-tools bison pkgconf rustup unifdef openssl@3 zstd age
+          # Avoid the third-party cask's incompatible zap stanza.
+          test "$(uname -m)" = arm64
+          tools="$CM_BUILD_DIR/.sheng-tools"
+          mkdir -p "$tools"
+          (
+            cd "$tools"
+            curl -fsSL --retry 3 --connect-timeout 30 -o ipsw.tar.gz 'https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_arm64_extras.tar.gz'
+            printf '%s  ipsw.tar.gz\n' '3bcfe41764a17f1d115deff6b0745de2ad73e68e8c0589ce2e7cee87109bb3b4' | shasum -a 256 -c -
+            tar -xzf ipsw.tar.gz ipsw
+            ./ipsw version
+          )
           printf 'test' | age -r "$UNIXNU_ARTIFACT_RECIPIENT" >/dev/null
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
       - name: Build and encrypt
@@ -56,8 +67,9 @@ workflows:
           set -euo pipefail
           set +x
           umask 077
-          export PATH="$(brew --prefix python@3.14)/libexec/bin:$HOME/.cargo/bin:$(brew --prefix bison)/bin:$PATH"
+          export PATH="$CM_BUILD_DIR/.sheng-tools:$(brew --prefix python@3.14)/libexec/bin:$HOME/.cargo/bin:$(brew --prefix bison)/bin:$PATH"
           export DEVELOPER_DIR="$(xcode-select -p)"
+          test "$(command -v ipsw)" = "$CM_BUILD_DIR/.sheng-tools/ipsw"
           python3 --version
           mkdir -p encrypted
           work=$(mktemp -d "$PWD/sheng.XXXXXXXX")
