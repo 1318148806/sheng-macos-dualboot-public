@@ -1,6 +1,6 @@
 workflows:
-  sheng-150:
-    name: Sheng macOS 150 GiB (manual)
+  sheng-v1-full-12gb:
+    name: Sheng v1 full 12GB 150 GiB (manual)
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -16,7 +16,7 @@ workflows:
           #!/bin/bash
           set -euo pipefail
           set +x
-          test "$CM_BRANCH" = sheng-codemagic-150gib
+          test "$CM_BRANCH" = sheng-v1-full-12gb
           xcodebuild -version | grep -E '^Xcode 26[.]6$'
           sudo -n true || { echo "Noninteractive sudo is required"; exit 1; }
           for tool in aea hdiutil diskutil ditto brew; do command -v "$tool"; done
@@ -31,10 +31,6 @@ workflows:
                   sys.exit('Missing UNIXNU_LAB_PASSWORD')
               if not re.fullmatch('age1[0-9a-z]{58}', os.getenv('UNIXNU_ARTIFACT_RECIPIENT', '')):
                   sys.exit('Invalid UNIXNU_ARTIFACT_RECIPIENT')
-              p = Path('patches/device.patch').read_text().splitlines()
-              for line in ['+"target_partition" = "linux"', '+"capacity_bytes" = 161061273600', '+"data_gib" = 120']:
-                  if line not in p:
-                      sys.exit('Wrong device profile')
               free = shutil.disk_usage('.').free // 2**30
               print('Free GiB:', free)
               if free < 100:
@@ -100,7 +96,7 @@ workflows:
                   sys.exit('Unexpected target or size')
           verify(Path(sys.argv[1]))
           PY
-          for f in boot/boot.img package.manifest.json runtime/data.dbr userdata/unixnu-root.json; do
+          for f in boot/boot.img boot/boot.json package.manifest.json runtime/data.dbr userdata/unixnu-root.json; do
             age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o "encrypted/$(basename "$f").age" "$target/$f"
           done
           zstd -T0 -3 -c "$target/userdata/unixnu-root.img" | age -r "$UNIXNU_ARTIFACT_RECIPIENT" | split -b 512m -a 3 - encrypted/unixnu-root.img.zst.age.part-
