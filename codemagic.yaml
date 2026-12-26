@@ -1,0 +1,93 @@
+workflows:
+  sheng-150:
+    name: Sheng macOS 150 GiB (manual)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "26.6"
+      groups:
+        - sheng_device
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        UNIXNU_IPSW_JOBS: "8"
+    scripts:
+      - name: Check branch, Xcode, disk and device variables
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          set +x
+          test "$CM_BRANCH" = sheng-codemagic-150gib
+          xcodebuild -version | grep -E '^Xcode 26[.]6$'
+          sudo -n true || { echo "Noninteractive sudo is required"; exit 1; }
+          for tool in aea hdiutil diskutil ditto brew; do command -v "$tool"; done
+          python3 - <<'PY'
+          import os, re, shutil, sys
+          from pathlib import Path
+          def check():
+              chip = os.getenv('UNIXNU_UNIQUE_CHIP_ID', '')
+              if not re.fullmatch('[0-9A-Fa-f]{16}', chip) or chip == '0'*16:
+                  sys.exit('Invalid UNIXNU_UNIQUE_CHIP_ID')
+              if not os.getenv('UNIXNU_LAB_PASSWORD'):
+                  sys.exit('Missing UNIXNU_LAB_PASSWORD')
+              if not re.fullmatch('age1[0-9a-z]{58}', os.getenv('UNIXNU_ARTIFACT_RECIPIENT', '')):
+                  sys.exit('Invalid UNIXNU_ARTIFACT_RECIPIENT')
+              p = Path('patches/device.patch').read_text().splitlines()
+              for line in ['+"target_partition" = "linux"', '+"capacity_bytes" = 161061273600', '+"data_gib" = 120']:
+                  if line not in p:
+                      sys.exit('Wrong device profile')
+              free = shutil.disk_usage('.').free // 2**30
+              print('Free GiB:', free)
+              if free < 100:
+                  sys.exit('Insufficient free space')
+          check()
+          PY
+      - name: Install build tools
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          unset UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
+          brew install python@3.14 dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc \
+            spirv-tools bison pkgconf rustup unifdef openssl@3 zstd age blacktop/tap/ipsw
+          printf 'test' | age -r "$UNIXNU_ARTIFACT_RECIPIENT" >/dev/null
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+      - name: Build and encrypt
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          set +x
+          umask 077
+          export PATH="$(brew --prefix python@3.14)/libexec/bin:$HOME/.cargo/bin:$(brew --prefix bison)/bin:$PATH"
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          python3 --version
+          mkdir -p encrypted
+          work=$(mktemp -d "$PWD/sheng.XXXXXXXX")
+          target="$work/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos"
+          if ! bash build-macos.sh "$work" </dev/null >"$work/build.log" 2>&1; then
+            age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o encrypted/build.log.age "$work/build.log"
+            echo "Build failed. Check encrypted diagnostic log."
+            exit 1
+          fi
+          unset UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
+          python3 - "$target" <<'PY'
+          import json, sys
+          from pathlib import Path
+          def verify(root):
+              meta = json.loads((root/'userdata/unixnu-root.json').read_text())
+              limit = 150 * 2**30
+              if (meta['target_partition'] != 'linux' or meta['userdata_bytes'] != limit
+                  or not 0 < meta['storage_required_bytes'] <= limit
+                  or not 0 < (root/'userdata/unixnu-root.img').stat().st_size <= limit
+                  or not 0 < (root/'boot/boot.img').stat().st_size <= 192 * 2**20):
+                  sys.exit('Unexpected target or size')
+          verify(Path(sys.argv[1]))
+          PY
+          for f in boot/boot.img package.manifest.json runtime/data.dbr userdata/unixnu-root.json; do
+            age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o "encrypted/$(basename "$f").age" "$target/$f"
+          done
+          zstd -T0 -3 -c "$target/userdata/unixnu-root.img" | age -r "$UNIXNU_ARTIFACT_RECIPIENT" | split -b 512m -a 3 - encrypted/unixnu-root.img.zst.age.part-
+          cd encrypted
+          shasum -a 256 *.age *.age.part-* > SHA256SUMS
+    artifacts:
+      - encrypted/*.age
+      - encrypted/*.age.part-*
+      - encrypted/SHA256SUMS
