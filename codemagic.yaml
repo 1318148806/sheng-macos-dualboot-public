@@ -1,6 +1,6 @@
 workflows:
-  sheng-150:
-    name: Sheng macOS 150 GiB (manual)
+  sheng-v4-12gb-test:
+    name: Sheng v4 12GB firmware template (manual)
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -9,104 +9,88 @@ workflows:
         - sheng_device
       vars:
         HOMEBREW_NO_AUTO_UPDATE: "1"
-        UNIXNU_IPSW_JOBS: "8"
     scripts:
-      - name: Check branch, Xcode, disk and device variables
-        script: |
-          #!/bin/bash
-          set -euo pipefail
-          set +x
-          test "$CM_BRANCH" = sheng-codemagic-150gib
-          xcodebuild -version | grep -E '^Xcode 26[.]6$'
-          sudo -n true || { echo "Noninteractive sudo is required"; exit 1; }
-          for tool in aea hdiutil diskutil ditto brew; do command -v "$tool"; done
-          python3 - <<'PY'
-          import os, re, shutil, sys
-          from pathlib import Path
-          def check():
-              chip = os.getenv('UNIXNU_UNIQUE_CHIP_ID', '')
-              if not re.fullmatch('[0-9A-Fa-f]{16}', chip) or chip == '0'*16:
-                  sys.exit('Invalid UNIXNU_UNIQUE_CHIP_ID')
-              if not os.getenv('UNIXNU_LAB_PASSWORD'):
-                  sys.exit('Missing UNIXNU_LAB_PASSWORD')
-              if not re.fullmatch('age1[0-9a-z]{58}', os.getenv('UNIXNU_ARTIFACT_RECIPIENT', '')):
-                  sys.exit('Invalid UNIXNU_ARTIFACT_RECIPIENT')
-              p = Path('patches/device.patch').read_text().splitlines()
-              for line in ['+"target_partition" = "linux"', '+"capacity_bytes" = 161061273600', '+"data_gib" = 120']:
-                  if line not in p:
-                      sys.exit('Wrong device profile')
-              free = shutil.disk_usage('.').free // 2**30
-              print('Free GiB:', free)
-              if free < 100:
-                  sys.exit('Insufficient free space')
-          check()
-          PY
-      - name: Install build tools
-        script: |
-          #!/bin/bash
-          set -euo pipefail
-          unset UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
-          brew install python@3.14 dtc llvm lld llvm@22 lld@22 cmake mtools ninja glslang shaderc \
-            spirv-tools bison pkgconf rustup unifdef openssl@3 zstd age
-          # Avoid the third-party cask's incompatible zap stanza.
-          test "$(uname -m)" = arm64
-          tools="$CM_BUILD_DIR/.sheng-tools"
-          mkdir -p "$tools"
-          (
-            cd "$tools"
-            curl -fsSL --retry 3 --connect-timeout 30 -o ipsw.tar.gz 'https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_arm64_extras.tar.gz'
-            printf '%s  ipsw.tar.gz\n' '3bcfe41764a17f1d115deff6b0745de2ad73e68e8c0589ce2e7cee87109bb3b4' | shasum -a 256 -c -
-            tar -xzf ipsw.tar.gz ipsw
-            ./ipsw version
-          )
-          printf 'test' | age -r "$UNIXNU_ARTIFACT_RECIPIENT" >/dev/null
-          export PATH="$(brew --prefix rustup)/bin:$PATH"
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
-      - name: Build and encrypt
+      - name: Build and encrypt v4 firmware template only
         script: |
           #!/bin/bash
           set -euo pipefail
           set +x
           umask 077
-          export PATH="$(brew --prefix rustup)/bin:$CM_BUILD_DIR/.sheng-tools:$(brew --prefix python@3.14)/libexec/bin:$HOME/.cargo/bin:$(brew --prefix bison)/bin:$PATH"
-          export DEVELOPER_DIR="$(xcode-select -p)"
-          test "$(command -v ipsw)" = "$CM_BUILD_DIR/.sheng-tools/ipsw"
-          # The Metal bridge invokes the rustup proxy with +1.98.0 for arm64e.
-          command -v cargo
-          cargo +1.98.0 --version
-          rustc +1.98.0 --version
-          test -f "$(rustc +1.98.0 --print sysroot)/lib/rustlib/src/rust/library/std/Cargo.toml" || { echo 'Missing rust-src for 1.98.0'; exit 1; }
-          python3 -c 'import shutil; assert shutil.which("cargo"), "Cargo missing from Python PATH"'
-          python3 --version
-          mkdir -p encrypted
-          work=$(mktemp -d "$PWD/sheng.XXXXXXXX")
-          target="$work/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos"
-          if ! bash build-macos.sh "$work" </dev/null >"$work/build.log" 2>&1; then
-            age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o encrypted/build.log.age "$work/build.log"
-            echo "Build failed. Check encrypted diagnostic log."
-            exit 1
-          fi
           unset UNIXNU_UNIQUE_CHIP_ID UNIXNU_LAB_PASSWORD
-          python3 - "$target" <<'PY'
-          import json, sys
-          from pathlib import Path
-          def verify(root):
-              meta = json.loads((root/'userdata/unixnu-root.json').read_text())
-              limit = 150 * 2**30
-              if (meta['target_partition'] != 'linux' or meta['userdata_bytes'] != limit
-                  or not 0 < meta['storage_required_bytes'] <= limit
-                  or not 0 < (root/'userdata/unixnu-root.img').stat().st_size <= limit
-                  or not 0 < (root/'boot/boot.img').stat().st_size <= 192 * 2**20):
-                  sys.exit('Unexpected target or size')
-          verify(Path(sys.argv[1]))
-          PY
-          for f in boot/boot.img package.manifest.json runtime/data.dbr userdata/unixnu-root.json; do
-            age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o "encrypted/$(basename "$f").age" "$target/$f"
+          test "$CM_BRANCH" = sheng-v4-12gb-test
+          cd "$CM_BUILD_DIR"
+          brew install python@3.14 dtc llvm@22 lld@22 cmake mtools ninja bison pkgconf age
+          printf test | age -r "$UNIXNU_ARTIFACT_RECIPIENT" >/dev/null
+          tmp=$(mktemp -d "$PWD/firmware.XXXXXXXX")
+          out="$PWD/encrypted"
+          mkdir "$out"
+          cd "$tmp"
+          checkout() {
+              git init -q "$1"
+              git -C "$1" fetch --depth 1 "https://github.com/UniXNU/$1.git" "$2"
+              git -C "$1" checkout -q --detach FETCH_HEAD
+              test "$(git -C "$1" rev-parse HEAD)" = "$2"
+              git -C "$1" remote add origin "https://github.com/UniXNU/$1.git"
+          }
+          checkout UniXNU 24d4779e28a6536f18d42bdcb1ea5ce8f5a09009
+          checkout UniXNU-sheng 57c106525f340cb869d4f6f98501bc7a1fcbc054
+          checkout uefi-sheng f8cd5789f33614fabee0901fbb512b050efbaa58
+          for repo in UniXNU UniXNU-sheng; do
+              git -C "$repo" submodule update --init --recursive --depth 1
           done
-          zstd -T0 -3 -c "$target/userdata/unixnu-root.img" | age -r "$UNIXNU_ARTIFACT_RECIPIENT" | split -b 512m -a 3 - encrypted/unixnu-root.img.zst.age.part-
-          cd encrypted
-          shasum -a 256 *.age *.age.part-* > SHA256SUMS
+          mkdir tools
+          for tool in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+              ln -s "$(brew --prefix llvm@22)/bin/$tool" "tools/$tool"
+              test -x "tools/$tool"
+          done
+          ln -s "$(brew --prefix lld@22)/bin/lld-link" tools/lld-link
+          export CLANG_BIN="$tmp/tools/"
+          export PATH="$(brew --prefix python@3.14)/libexec/bin:$(brew --prefix bison)/bin:$PATH"
+          export SHENG_RAM_GB=12 UNIXNU_FIRMWARE_DEFINES=SHENG_RAM_GB=12
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          device="$tmp/UniXNU-sheng"
+          uefi="$tmp/uefi-sheng"
+          cd UniXNU
+          python3 -c 'import tomllib'
+          test -x "$CLANG_BIN/lld-link"
+          ./unixnu defconfig sheng_macos_defconfig -D "$device" --os macos-27
+          python3 "$device/scripts/extract-files.py" --device "$device"
+          args=(-D "$device" --os macos-27 --uefi "$uefi" --target DEBUG)
+          ./unixnu build firmware "${args[@]}"
+          # No installation seed or OS image is built. This template is NOT bootable.
+          export PATH="$PATH:$tmp/tools"
+          ./unixnu bootimg "${args[@]}" --ramdisk none -o "$tmp/template.bin"
+          cd "$tmp"
+          python3 - <<'PY'
+          import hashlib, json, struct, tomllib, zlib
+          from pathlib import Path
+          def check(value):
+              if not value:
+                  raise SystemExit('Unexpected firmware or transport')
+          board = tomllib.loads(Path('UniXNU-sheng/board.toml').read_text())
+          check(board['bootimg']['image']['embed_ramdisk_in_kernel'] is True)
+          fd = Path('uefi-sheng') / board['firmware']['fd'].format(target='DEBUG')
+          defs = json.loads((fd.parents[1]/'.unixnu-defines.json').read_text())
+          check(str(defs['SHENG_RAM_GB']) == '12')
+          data = Path('template.bin').read_bytes()
+          report = json.loads(Path('boot.json').read_text())
+          sha = lambda x: hashlib.sha256(x).hexdigest()
+          check(data[:8] == b'ANDROID!' and struct.unpack_from('<I',data,40)[0] == 4)
+          k, r = struct.unpack_from('<II',data,8)
+          check(0 < k < 32*2**20 and r == 0 and report['image_sha256'] == sha(data))
+          z = zlib.decompressobj(31)
+          raw = z.decompress(data[4096:4096+k])
+          check(z.eof and sha(z.unused_data) == report['dtb_sha256'])
+          check(raw[56:60] == b'ARM\x64' and raw[report['shim_bytes']:] == fd.read_bytes())
+          report.update(ram_gb=12, purpose='template-only', firmware_sha256=sha(raw))
+          Path('template.json').write_text(json.dumps(report,sort_keys=True))
+          PY
+          for file in template.bin template.json; do
+              age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o "$out/$file.age" "$file"
+          done
+          cd "$out"
+          shasum -a 256 *.age > SHA256SUMS
+          echo 'Encrypted 12 GB template only. Do not flash or boot directly.'
     artifacts:
       - encrypted/*.age
-      - encrypted/*.age.part-*
       - encrypted/SHA256SUMS
