@@ -60,3 +60,17 @@ queue_patch "$ufs" sheng-ufs.patch
 for ((index = 0; index < patch_count; index++)); do
     git -C "${patch_repos[index]}" apply "${patches[index]}"
 done
+
+# Only backport the RAM map. Keep the original DTB/initrd handoff and the
+# existing DarwinBoot, root partition policy, boot format and driver set.
+map_ref=f8cd5789f33614fabee0901fbb512b050efbaa58
+map_path=Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
+git -C "$uefi" fetch --depth 1 origin "$map_ref"
+git -C "$uefi" show "$map_ref:$map_path" > "$workspace/MemoryMap-upstream.c"
+grep -Fq '#elif defined(SHENG_12GB_MEMORY_MAP)' "$workspace/MemoryMap-upstream.c"
+grep -Fq '0x8B9D00000ULL' "$workspace/MemoryMap-upstream.c"
+{
+    printf '%s\n' '#define SHENG_12GB_MEMORY_MAP 1' '#define SHENG_RD_MAILBOX_ADDR 0'
+    cat "$workspace/MemoryMap-upstream.c"
+} > "$uefi/$map_path"
+printf 'Using 12 GiB sheng map from %s\n' "$map_ref"
