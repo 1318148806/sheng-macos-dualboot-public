@@ -37,30 +37,63 @@ if [[ -z ${CLANG_BIN:-} ]]; then
     llvm=$(brew --prefix llvm@22)
     lld=$(brew --prefix lld@22)
     mkdir -p .cache/edk2-llvm22
-    for tool in clang llvm-lib llvm-rc; do
+    for tool in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
         ln -sfn "$llvm/bin/$tool" ".cache/edk2-llvm22/$tool"
     done
     ln -sfn "$lld/bin/lld-link" .cache/edk2-llvm22/lld-link
     export CLANG_BIN="$PWD/.cache/edk2-llvm22/"
 fi
 
+export UNIXNU_ROOT="$PWD"
+export NATIVE_METAL_DIR="$PWD/../NativeMetal" UNIXNU_NATIVEMETAL_DIR="$PWD/../NativeMetal"
+export UNIXNU_DATA_GIB=120
+export PATH="$PATH:$CLANG_BIN"
+channel=$(python3 - <<'PY'
+import tomllib
+from pathlib import Path
+path = Path('../NativeMetal/rust-toolchain.toml')
+print(tomllib.loads(path.read_text())['toolchain']['channel'] if path.exists() else '1.98.0')
+PY
+)
+rustup toolchain install "$channel" --profile minimal --component rust-src
+export RUSTUP_TOOLCHAIN="$channel"
 ./unixnu defconfig sheng_macos_defconfig -D ../UniXNU-sheng --os macos-27
-./unixnu fetch --os macos-27
+./unixnu fetch -D ../UniXNU-sheng --os macos-27
 python3 "$bundle/pin-wifi-freebsd.py" ../UniXNU-sheng/drivers/Ath12kWifi
 python3 ../UniXNU-sheng/scripts/prepare-macos-install.py
-../UniXNU-sheng/scripts/package.sh --os macos-27 --uefi ../uefi-sheng
+../UniXNU-sheng/scripts/package.sh --os macos-27 --page-size 16k --ram 12gb --gpu-backend native --unixnu "$PWD" --uefi "$PWD/../uefi-sheng"
 python3 - "$target" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 target = Path(sys.argv[1])
-record = target / 'tree/build/sheng-source-storage/NativeUfs.command.json'
-command = json.loads(record.read_text())
-if '-DUNIXNU_SHENG_ROOT_PARTITION="linux"' not in command:
-    raise SystemExit('Refusing to package a boot image without the linux GPT target')
-if not 0 < (target / 'boot/boot.img').stat().st_size <= 201326592:
-    raise SystemExit('The boot image exceeds the 192 MiB boot_b partition')
+import struct, hashlib, zlib
+for name in ('NativeUfs', 'SourceStorage'):
+    record = target / ('tree/build/sheng-source-storage/' + name + '.command.json')
+    command = json.loads(record.read_text())
+    if '-DUNIXNU_SHENG_ROOT_PARTITION="linux"' not in command:
+        raise SystemExit('Missing linux target for ' + name)
+manifest = json.loads((target/'package.manifest.json').read_text())
+args = manifest['kernel_command_line'].split()
+if not {'gpu-owned-coherent=1', 'data-persist=2', 'uefi-watchdog=1'} <= set(args):
+    raise SystemExit('Unexpected kernel parameters')
+with (target/'runtime/data.dbr').open('rb') as f:
+    seed = f.read(24)
+if seed[:8] != b'DBRDISK1' or struct.unpack_from('<Q', seed, 16)[0] != 120*2**30:
+    raise SystemExit('Wrong Data seed')
+defs = json.loads(Path('../uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/.unixnu-defines.json').read_text())
+img = (target/'boot/boot.img').read_bytes()
+if not (str(defs['SHENG_RAM_GB']) == '12' and 4096 < len(img) <= 192*2**20
+        and img[:8] == b'ANDROID!' and struct.unpack_from('<I',img,40)[0] == 4
+        and struct.unpack_from('<I',img,12)[0] == 0
+        and hashlib.sha256(img).hexdigest() == manifest['outputs']['boot.img']['sha256']):
+    raise SystemExit('Unexpected 12 GB v4 image')
+info = json.loads((target/'boot/boot.json').read_text())
+raw = zlib.decompress(img[4096:],31)
+offset = info['shim_bytes'] + 0x300000
+if raw[offset:offset+8] != b'UNXNFAT1' or struct.unpack_from('<Q',raw,16)[0] != len(raw):
+    raise SystemExit('Missing embedded payload')
 PY
 objects=()
 for window in OS SystemOS App; do
