@@ -1,6 +1,6 @@
 workflows:
-  sheng-150:
-    name: Sheng macOS 150 GiB (manual)
+  sheng-12gb-test:
+    name: Sheng 12GB temporary boot test (manual)
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
@@ -16,7 +16,7 @@ workflows:
           #!/bin/bash
           set -euo pipefail
           set +x
-          test "$CM_BRANCH" = sheng-codemagic-150gib
+          test "$CM_BRANCH" = sheng-12gb-boot-test
           xcodebuild -version | grep -E '^Xcode 26[.]6$'
           sudo -n true || { echo "Noninteractive sudo is required"; exit 1; }
           for tool in aea hdiutil diskutil ditto brew; do command -v "$tool"; done
@@ -100,13 +100,14 @@ workflows:
                   sys.exit('Unexpected target or size')
           verify(Path(sys.argv[1]))
           PY
-          for f in boot/boot.img package.manifest.json runtime/data.dbr userdata/unixnu-root.json; do
+          map_path="$work/uefi-sheng/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c"
+          grep -Fxq '#define SHENG_12GB_MEMORY_MAP 1' "$map_path"
+          for f in boot/boot.img package.manifest.json userdata/unixnu-root.json; do
             age -r "$UNIXNU_ARTIFACT_RECIPIENT" -o "encrypted/$(basename "$f").age" "$target/$f"
           done
-          zstd -T0 -3 -c "$target/userdata/unixnu-root.img" | age -r "$UNIXNU_ARTIFACT_RECIPIENT" | split -b 512m -a 3 - encrypted/unixnu-root.img.zst.age.part-
+          mv encrypted/boot.img.age encrypted/boot-12gb.img.age
           cd encrypted
-          shasum -a 256 *.age *.age.part-* > SHA256SUMS
+          shasum -a 256 *.age > SHA256SUMS
     artifacts:
       - encrypted/*.age
-      - encrypted/*.age.part-*
       - encrypted/SHA256SUMS
